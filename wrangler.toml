@@ -1,6 +1,8 @@
 name = "music-search-site"
 pages_build_output_dir = "public"
 compatibility_date = "2025-01-01"
+# nodejs_compat 让 Pages Functions 可使用 node:crypto（喜马拉雅 sig 签名需要 HMAC-SHA1 + MD5）
+compatibility_flags = ["nodejs_compat"]
 # 部署命令： wrangler pages deploy .
 # 静态资源统一放在 public/，只有该目录会被上传。
 # scripts/、dev.py、README.md 等开发文件留在仓库根，不会出现在公网。

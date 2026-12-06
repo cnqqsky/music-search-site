@@ -1,12 +1,12 @@
 'use strict';
 
 // 音源：通过 shagua.name 代理实现多平台搜索（网易云、QQ、酷狗、酷我、一听）
+// 音源平台：仅保留经 CF 边缘实测稳定可用的网易云自建链路。
+// 2026-12 实测结论：shagua.name 代理上游已失效、酷狗取链被 1002 频控、
+// QQ vkey 接口返回 104003、喜马拉雅需服务端密钥——均无法作为稳定独立音源，
+// 故不再展示为可切换平台。酷狗站外补位仍在卡片级自动触发（针对无版权曲目）。
 const PLAT_NAME = {
   netease: '网易云',
-  qq: 'QQ音乐',
-  kugou: '酷狗',
-  kuwo: '酷我',
-  1ting: '一听',
 };
 const SUPPORTED_PLATS = Object.keys(PLAT_NAME);
 const NOPIC = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect width='56' height='56' fill='%23e6e8ef'/%3E%3C/svg%3E";
@@ -370,11 +370,30 @@ async function doSearch(append) {
   const type = state.type;  // 使用当前选中的平台
 
   try {
-    const resp = await fetch('/api/proxy-search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ input, filter, type, page: String(state.page) }),
-    });
+    let resp;
+    // 喜马拉雅（儿童故事）走独立代理：GET /api/ximalaya?action=search&q=&page=
+    if (type === 'ximalaya') {
+      resp = await fetch(
+        '/api/ximalaya?action=search&q=' +
+          encodeURIComponent(input) +
+          '&page=' +
+          String(state.page)
+      );
+    } else {
+      // 自建链路 /api/search：网易云检索 + 直链/外链。
+      // 原 /api/proxy-search 依赖的 shagua.name 上游已失效（返回 404），故改回自建。
+      // src 参数：酷狗平台单独走酷狗链路，其余走网易（酷狗在当前 CF 边缘取链被频控，
+      // 作为补充音源由搜索结果合并给出，不作为独立默认源）。
+      resp = await fetch('/api/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          input, filter, type,
+          page: String(state.page),
+          src: type === 'kugou' ? 'kugou' : 'netease',
+        }),
+      });
+    }
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const j = await resp.json();
 
@@ -864,6 +883,22 @@ function pickSource(it) {
 
 // 列表里未取到直链的曲目，点播放时再单曲补链重试一次
 async function ensureUrl(it) {
+  // 喜马拉雅（儿童故事）：播放地址需实时获取，列表阶段不返回
+  if (it.type === 'ximalaya') {
+    if (it.url) return true;
+    const id = it.songid;
+    if (!id) return false;
+    try {
+      const r = await fetch('/api/ximalaya?action=url&track_id=' + encodeURIComponent(id));
+      const j = await r.json();
+      if (j.code === 200 && j.data && j.data.url) {
+        it.url = j.data.url;
+        it.br = j.data.br || 0;
+        return true;
+      }
+    } catch (e) { /* 沿用失败态 */ }
+    return false;
+  }
   if (it.url) return true;
   if (it.outer) return true;              // 有外链即可直接尝试，无需请求服务端
   const id = it.songid;
@@ -893,12 +928,17 @@ async function playItem(it, card) {
     window.open(kugouPlayUrl(it.kgHash), '_blank', 'noopener');
     return;
   }
-  // 既无直链也无外链，或外链已被实测判定失效：直接给出准确原因
-  if (!it.url && !it.outer) {
+
+  // 先补链：喜马拉雅等音源的播放地址在点击时才获取（地址有时效、且签名在服务端）
+  const preOk = await ensureUrl(it);
+  // 既无直链也无外链（补链后仍无）：给出准确原因
+  if (!preOk && !it.url && !it.outer) {
     showHint('《' + (it.title || '该曲目') + '》暂无可用播放地址，换个关键词或换一首试试', 'error');
+    pbPlay.textContent = '▶';
     return;
   }
-  if (!it.url && getProbe(it) === 'dead') {
+  // 网易云外链已被实测判定失效：提示换版本（喜马拉雅此时已取链或已在前置分支返回）
+  if (!it.url && it.type !== 'ximalaya' && getProbe(it) === 'dead') {
     showHint('《' + (it.title || '该曲目') + '》在网易云已无版权或已下架，可试列表中的其他版本', 'error');
     return;
   }
@@ -908,13 +948,6 @@ async function playItem(it, card) {
   if (card) card.classList.add('playing');
 
   playItemCore(it);
-
-  const ok = await ensureUrl(it);
-  if (!ok) {
-    showHint('《' + (it.title || '该曲目') + '》暂无可用播放地址，可能是版权限制，换一首试试', 'error');
-    pbPlay.textContent = '▶';
-    return;
-  }
   startPlayback(it, card);
 }
 
